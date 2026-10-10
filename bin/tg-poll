@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""Telegram reply poller (see feed/poll.py for the reply grammar).
+
+  tg-poll            long-poll forever (the systemd service runs this)
+  tg-poll --once     one getUpdates round, then exit
+"""
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+from feed import common, poll  # noqa: E402
+
+os.makedirs(common.TG_HOME, exist_ok=True)
+p = poll.Poller(common.config())
+if "--once" in sys.argv:
+    p.once(timeout=5)
+else:
+    p.loop()

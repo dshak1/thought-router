@@ -187,14 +187,20 @@ async function submit(e) {
   if (!text) return;
   await putItem({ id: uuid(), text, created_at: new Date().toISOString(), device: device(), state: 'saved', err: '', attempts: 0 });
   $('text').value = '';
+  saveDraft('');
   if (navigator.vibrate) navigator.vibrate(30);
   await render();
   flush();
 }
 
+// ---- draft: keep what is typed but not yet sent, so it is still there after a reload, like a chat box ----
+function saveDraft(v) { try { v ? localStorage.setItem('tr_draft', v) : localStorage.removeItem('tr_draft'); } catch (e) {} }
+
 function init() {
   takeTokenFromFragment();
   $('form').addEventListener('submit', submit);
+  try { const d = localStorage.getItem('tr_draft'); if (d) $('text').value = d; } catch (e) {}
+  $('text').addEventListener('input', () => saveDraft($('text').value));
   $('retry').addEventListener('click', () => flush());
   $('refresh').addEventListener('click', async () => { await flush(); await refreshPulled(); });
   $('savetoken').addEventListener('click', async () => { setToken($('token').value.trim()); $('token').value = ''; await render(); flush(); });

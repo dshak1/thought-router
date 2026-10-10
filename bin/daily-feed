@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""Daily feed for Diar's own Telegram chat.
+
+  daily-feed morning [--test] [--print]   07:00 brief: overnight, 3 asks, read, listen, idea, question
+  daily-feed evening [--test] [--print]   21:00 check-in: shipped today, feedback question, overnight
+  daily-feed init                         count board lines from now (run once at install)
+
+--test prefixes TEST and leaves state untouched; --print prints instead of sending.
+Config: ~/.config/thought-router/daily-feed.json (private). State: ~/.local/share/thought-router/feed/.
+"""
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+from feed import brief, common  # noqa: E402
+
+a = sys.argv[1:]
+if not a or a[0] not in ("morning", "evening", "init"):
+    sys.exit(__doc__)
+os.makedirs(common.FEED_HOME, exist_ok=True)
+cfg = common.config()
+if a[0] == "init":
+    sys.exit(print("tracking %d board files (ones touched in the last 18 h from the start)" % brief.init(cfg)))
+test, show = "--test" in a, "--print" in a
+text = (brief.morning if a[0] == "morning" else brief.evening)(cfg, test=test or show, send=not show)
+print(text)
+print("(%d chars, %s)" % (len(text), "printed only" if show else "sent"))
