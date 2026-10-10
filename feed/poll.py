@@ -65,10 +65,17 @@ def accept(update, chat):
 class Poller:
     def __init__(self, cfg, send=None, route_cmd=None, herdr=None):
         self.cfg = cfg
-        self.send = send or C.tg_send
+        self._send = send or C.tg_send
         self.route_cmd = route_cmd or ["thought-route", "--stage", "--status", "idle"]
         self.herdr = herdr or C.herdr_json
         self.st = C.load_json(POLL_F, {"offset": 0, "staged": [], "pending": []})
+
+    def send(self, text):
+        """Ack to Diar. A Telegram failure must never skip the log line or undo an action."""
+        try:
+            self._send(text)
+        except Exception as e:
+            print("ack failed: %s" % str(e)[:200], flush=True)
 
     def save(self):
         C.save_json(POLL_F, self.st)
@@ -91,7 +98,7 @@ class Poller:
         except Exception as e:
             out = str(e)
         after = C.load_json(ROUTED_F, {})
-        staged = {k: v.get("tab") for k, v in after.items() if k not in before}
+        staged = {k: v.get("tab") for k, v in after.items() if k not in before and v.get("tab")}
         return staged, out
 
     def flush(self):
@@ -105,8 +112,12 @@ class Poller:
                 self.st["pending"].remove(p)
                 self.st["staged"].append({"id": p["id"], "tab": staged[p["id"]], "text": p["text"], "at": time.time(), "submitted": False})
                 done.append((p, staged[p["id"]]))
-            elif ("%s  SKIP" % p["id"][:8]) in out:
+            elif any(l.startswith(p["id"][:8]) and "  SKIP" in l for l in out.splitlines()):
+                # no such tab: drop it, and tombstone it so thought-route stops re-reading it
                 self.st["pending"].remove(p)
+                r = C.load_json(ROUTED_F, {})
+                r[p["id"]] = {"tab": None, "skipped": True, "at": now_iso()}
+                C.save_json(ROUTED_F, r)
                 done.append((p, None))
         self.st["staged"] = self.st["staged"][-50:]
         return done, out
@@ -121,9 +132,12 @@ class Poller:
         return kind, result
 
     def _route(self, upd_id, label, body, what):
-        item_id = "tg-%d" % upd_id
+        item_id = "t%07d-%d" % (upd_id % 10 ** 7, upd_id)   # thought-route prints only 8 chars
         self.enqueue(item_id, label, " ".join(body.split()))
         landed, out = self.flush()
+        for p, tab in landed:
+            if p["id"] != item_id and tab:
+                self.send("Queued draft now staged in %s. Reply go to submit." % tab)
         for p, tab in landed:
             if p["id"] == item_id:
                 if tab:

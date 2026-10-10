@@ -207,7 +207,7 @@ class Poll(unittest.TestCase):
         self.assertIn("no longer in the prompt", res)
 
     def test_queued_when_busy_then_flushed(self):
-        with mock.patch.object(self.p, "run_route", return_value=({}, "tg-30  QUEUED (site7 is working)")):
+        with mock.patch.object(self.p, "run_route", return_value=({}, "t0000030  @site7  QUEUED (site7 is working)")):
             kind, res = self.p.handle(30, "@site7 later")
         self.assertEqual(res, "queued")
         self.assertEqual(len(self.p.st["pending"]), 1)
@@ -215,6 +215,28 @@ class Poll(unittest.TestCase):
             landed, _ = self.p.flush()
         self.assertEqual(landed[0][1], "site7")
         self.assertEqual(self.p.st["pending"], [])
+
+    def test_unknown_tab_skip_is_dropped_and_tombstoned(self):
+        # literal thought-route output shape: "<id8>  @<label>  SKIP (<why>)"
+        with mock.patch.object(self.p, "run_route", return_value=({}, "t9001234  @nope  SKIP (no tab matches)")):
+            kind, res = self.p.handle(129001234, "@nope do X")
+        self.assertEqual(res, "skip")
+        self.assertEqual(self.p.st["pending"], [])
+        self.assertTrue(C.load_json(P.ROUTED_F, {})["t9001234-129001234"]["skipped"])
+        self.assertIn("No tab matches @nope", self.sent[-1])
+
+    def test_ids_unique_in_first_8_chars(self):
+        a = "t%07d-%d" % (123456789 % 10 ** 7, 123456789)
+        b = "t%07d-%d" % (123456790 % 10 ** 7, 123456790)
+        self.assertNotEqual(a[:8], b[:8])
+
+    def test_ack_failure_still_logs(self):
+        def boom(t):
+            raise RuntimeError("telegram down")
+        self.p._send = boom
+        kind, res = self.p.handle(60, "help")
+        log = [json.loads(l) for l in open(P.LOG_F)]
+        self.assertEqual(log[-1]["kind"], "help")
 
     def test_note_goes_to_coordinator_with_question(self):
         C.save_json(B.STATE_F, {"offsets": {}, "listens": [], "seen": [], "resolved": [],
