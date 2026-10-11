@@ -163,6 +163,15 @@ def yc_blog_candidates(seen, n=6):
     return out
 
 
+def research_pick(cfg, seen):
+    """Today's best item from the research sweep (cfg research_json), if it ran today and is new."""
+    p = os.path.expanduser(cfg.get("research_json") or "")
+    d = C.load_json(p, {}) if p else {}
+    if d.get("date") != dt.date.today().isoformat() or not d.get("url") or d["url"] in seen:
+        return None
+    return {"title": C.clean(d.get("title")), "url": d["url"], "src": "research", "why": C.clean(d.get("why"))}
+
+
 def pick_listen(st, cands):
     """Continuation of yesterday's long listen if unfinished, else the model's or the top pick."""
     if st["listens"]:
@@ -292,7 +301,10 @@ def morning(cfg, test=False, send=True):
     pool = [r for r in reads]
     if isinstance(ri, int) and 0 <= ri < len(reads) and C.url_ok(reads[ri]["url"]):
         read, read_own = reads[ri], True
-    if isinstance(ii, int) and 0 <= ii < len(reads) and reads[ii] is not read and C.url_ok(reads[ii]["url"]):
+    rp = research_pick(cfg, st["seen"])   # the research sweep's top item owns the idea slot
+    if rp and C.url_ok(rp["url"]):
+        idea = rp
+    elif isinstance(ii, int) and 0 <= ii < len(reads) and reads[ii] is not read and C.url_ok(reads[ii]["url"]):
         idea, idea_own = reads[ii], True
     for r in sorted(pool, key=lambda r: -(r.get("points") or 0)):
         if read and idea:
@@ -332,7 +344,8 @@ def morning(cfg, test=False, send=True):
         why = "" if listen.get("cont") else C.clean(comp.get("listen_why"))
         lines["listen"] = "%s: %s (%s%s). %s %s" % (tag, shorten(listen["title"], 60), mins(listen["secs"]), frm, shorten(why, 50), ytlink(listen))
     if idea:
-        lines["idea"] = "Idea: %s %s" % (shorten((idea_own and C.clean(comp.get("idea"))) or idea["title"], 85), idea["url"])
+        txt = idea.get("why") or (idea_own and C.clean(comp.get("idea"))) or idea["title"]
+        lines["idea"] = "Idea: %s %s" % (shorten(txt, 85), idea["url"])
     question = C.clean(comp.get("question")) or "What is the one thing that must be true by tonight?"
     if C.is_work({"what": question}, scan, cfg):
         question = "What is the one thing that must be true by tonight?"
