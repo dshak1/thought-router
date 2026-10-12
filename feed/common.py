@@ -29,6 +29,7 @@ DEFAULTS = {
     "fallback_queries": ["agent memory for coding agents", "founder early sales calls", "YC startup school talk"],
     "thesis_keywords": ["agent memory", "coding agents", "retrieval", "context engineering"],
     "max_chars": 900,
+    "screenshots_dir": "",             # where photos sent to the bot are saved; empty = photos are refused with a hint
     "work_lanes": ["ea-*", "hunt-*", "showcase-*", "fclive-*", "pilot-*", "ingame*", "repro*", "demo-video", "ticket-*"],
 }
 CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
@@ -226,6 +227,18 @@ def tg_api(method, data=None, timeout=70):
         raise RuntimeError("telegram error %s: %s" % (e.code, e.read().decode()[:200].replace(tok, "***")))
     except Exception as e:
         raise RuntimeError("telegram request failed: %s" % str(e).replace(tok, "***"))
+
+
+def tg_download(file_path, timeout=60):
+    """Bytes of a Telegram file (file_path comes from getFile)."""
+    tok = _read("telegram-token")
+    if not tok:
+        raise RuntimeError("no telegram token")
+    try:
+        with urllib.request.urlopen("https://api.telegram.org/file/bot%s/%s" % (tok, file_path), timeout=timeout) as r:
+            return r.read()
+    except Exception as e:
+        raise RuntimeError("telegram download failed: %s" % str(e).replace(tok, "***"))
 
 
 def tg_send(text):

@@ -267,5 +267,57 @@ class Poll(unittest.TestCase):
         self.assertEqual([l["kind"] for l in log], ["dropped", "help"])
 
 
+class Photos(unittest.TestCase):
+    def setUp(self):
+        for f in (P.POLL_F, P.LOG_F):
+            if os.path.exists(f):
+                os.remove(f)
+        self.dir = tempfile.mkdtemp()
+        self.sent = []
+
+    def poller(self, folder):
+        return P.Poller({"coordinator_tab": "coord", "screenshots_dir": folder, "photo_to_png": False},
+                        send=self.sent.append, route_cmd=["true"], herdr=lambda *a: {})
+
+    def msg(self, **kw):
+        m = {"chat": {"id": 5}, "from": {"id": 5}, "date": 1760000000,
+             "photo": [{"file_id": "small", "file_size": 10}, {"file_id": "big", "file_size": 999}]}
+        m.update(kw)
+        return m
+
+    def test_photo_of_picks_largest_and_image_documents(self):
+        self.assertEqual(P.photo_of(self.msg()), ("big", ".jpg"))
+        self.assertEqual(P.photo_of({"document": {"file_id": "d", "mime_type": "image/png"}}), ("d", ".png"))
+        self.assertIsNone(P.photo_of({"document": {"file_id": "d", "mime_type": "application/pdf"}}))
+        self.assertIsNone(P.photo_of({"text": "hi"}))
+
+    def test_photo_saved_with_caption_and_no_partial_file(self):
+        p = self.poller(self.dir)
+        with mock.patch.object(C, "tg_api", return_value={"result": {"file_path": "photos/a.jpg"}}), \
+                mock.patch.object(C, "tg_download", return_value=b"IMG"):
+            res = p.do_photo(1, self.msg(caption="the  login\nscreen"))
+        names = sorted(os.listdir(self.dir))
+        self.assertTrue(res.startswith("saved:Telegram 2025-"))
+        self.assertEqual(len(names), 2)
+        self.assertTrue(names[0].endswith(".caption.txt") and names[1].endswith(".jpg"))
+        self.assertEqual(open(os.path.join(self.dir, names[0])).read(), "the login screen")
+        self.assertFalse(any(n.endswith(".part") for n in names))
+
+    def test_same_second_gets_a_suffix_and_no_folder_refuses(self):
+        p = self.poller(self.dir)
+        with mock.patch.object(C, "tg_api", return_value={"result": {"file_path": "x.jpg"}}), \
+                mock.patch.object(C, "tg_download", return_value=b"IMG"):
+            a, b = p.do_photo(1, self.msg()), p.do_photo(2, self.msg())
+        self.assertNotEqual(a, b)
+        self.assertIn("(2)", b)
+        self.assertEqual(self.poller("").do_photo(3, self.msg()), "no-folder")
+
+    def test_download_failure_saves_nothing(self):
+        p = self.poller(self.dir)
+        with mock.patch.object(C, "tg_api", side_effect=RuntimeError("boom")):
+            self.assertEqual(p.do_photo(1, self.msg()), "download-failed")
+        self.assertEqual(os.listdir(self.dir), [])
+
+
 if __name__ == "__main__":
     unittest.main()

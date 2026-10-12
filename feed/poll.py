@@ -7,12 +7,16 @@
   done N          mark ask N of the last brief as handled (it stops appearing)
   at 34           I listened to minute 34 of today's listen (tomorrow continues from there)
   finished        today's listen is finished
+  a photo         saved into the screenshots folder (config screenshots_dir) as
+                  "Telegram <date> <time>.png" with its caption in a .caption.txt beside it, so the
+                  screenshot indexer picks it up like any other screenshot
   anything else   a note to the coordinator tab, quoting the brief's question
 
 Every reply is logged to ~/.local/share/thought-router/telegram/replies.jsonl.
 """
 import os
 import re
+import shutil
 import subprocess
 import time
 from datetime import datetime, timezone
@@ -60,6 +64,18 @@ def accept(update, chat):
     if not chat or str(m.get("chat", {}).get("id")) != str(chat) or str(m.get("from", {}).get("id")) != str(chat):
         return None
     return m
+
+
+def photo_of(m):
+    """(file_id, ext) of the photo or image document in a message, else None."""
+    if m.get("photo"):
+        best = max(m["photo"], key=lambda p: p.get("file_size") or p.get("width", 0) * p.get("height", 0))
+        return best["file_id"], ".jpg"
+    d = m.get("document") or {}
+    mime = str(d.get("mime_type", ""))
+    if mime.startswith("image/"):
+        return d["file_id"], ".png" if mime == "image/png" else ".jpg"
+    return None
 
 
 class Poller:
@@ -229,6 +245,48 @@ class Poller:
                   "at 34: listen minute. finished. Anything else goes to %s as a note." % self.cfg["coordinator_tab"])
         return "help"
 
+    def do_photo(self, upd_id, m):
+        """Save a photo into the screenshots folder. The image is renamed into place last, so the
+        indexer never sees a half-written file or an image without its caption."""
+        folder = os.path.expanduser(self.cfg.get("screenshots_dir") or "")
+        if not folder or not os.path.isdir(folder):
+            self.send("Got the photo but screenshots_dir is not set. Not saved.")
+            return "no-folder"
+        file_id, ext = photo_of(m)
+        try:
+            info = C.tg_api("getFile", {"file_id": file_id})["result"]
+            data = C.tg_download(info["file_path"])
+        except Exception as e:
+            self.send("Photo not saved: %s" % str(e)[:120])
+            return "download-failed"
+        when = datetime.fromtimestamp(m.get("date") or time.time())
+        stem = "Telegram %s" % when.strftime("%Y-%m-%d %H%M%S")
+        n, base = 1, stem
+        while any(os.path.exists(os.path.join(folder, stem + e)) for e in (".png", ".jpg")):
+            n += 1
+            stem = "%s (%d)" % (base, n)
+        part = os.path.join(folder, stem + ".part")
+        with open(part, "wb") as f:
+            f.write(data)
+        final = os.path.join(folder, stem + ext)
+        ffmpeg = shutil.which("ffmpeg")
+        if ext == ".jpg" and ffmpeg and self.cfg.get("photo_to_png", True):
+            final = os.path.join(folder, stem + ".png")
+            r = subprocess.run([ffmpeg, "-y", "-v", "error", "-f", "image2", "-i", part, "-frames:v", "1", final + ".tmp.png"],
+                               capture_output=True, timeout=60)
+            if r.returncode == 0 and os.path.exists(final + ".tmp.png"):
+                os.remove(part)
+                part = final + ".tmp.png"
+            else:
+                final = os.path.join(folder, stem + ".jpg")
+        cap = " ".join((m.get("caption") or "").split())
+        if cap:
+            with open(os.path.join(folder, stem + ".caption.txt"), "w", encoding="utf-8") as f:
+                f.write(cap)
+        os.replace(part, final)
+        self.send("Saved as %s. It is searchable with shot in about 2 minutes." % os.path.basename(final))
+        return "saved:" + os.path.basename(final)
+
     # ---- loop ---------------------------------------------------------------------------
     def once(self, timeout=50):
         chat = C.chat_id()
@@ -241,8 +299,13 @@ class Poller:
             if m is None:
                 self.log(u["update_id"], "dropped", "", "not from the saved chat")
                 continue
+            if photo_of(m):
+                res = self.do_photo(u["update_id"], m)
+                self.log(u["update_id"], "photo", m.get("caption") or "", res)
+                self.save()
+                continue
             if "text" not in m:
-                self.send("Text only for now.")
+                self.send("Text and photos only for now.")
                 self.log(u["update_id"], "non-text", "", "ignored")
                 continue
             self.handle(u["update_id"], m["text"])
