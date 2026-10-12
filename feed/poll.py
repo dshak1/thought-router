@@ -4,6 +4,9 @@
   @<tab> text     stage an editable draft in that herdr tab (via thought-route, idle tabs only;
                   busy tabs keep it queued and it is staged when the tab goes idle)
   go [@tab]       press Enter on the draft this poller staged last (or last in that tab)
+  fb <tab> <variant> <who> liked|disliked [note]
+                  A/B feedback: appended to that tab's FEEDBACK.md (runs the fb_cmd from the
+                  config, default `tabmem fb`), the ack carries the week's tally for the variant
   done N          mark ask N of the last brief as handled (it stops appearing)
   at 34           I listened to minute 34 of today's listen (tomorrow continues from there)
   finished        today's listen is finished
@@ -31,6 +34,7 @@ ADDR = re.compile(r"^\s*@([\w.\-]+)\s+(.+)$", re.S)
 DONE = re.compile(r"^\s*done\s+(\d)\s*$", re.I)
 AT = re.compile(r"^\s*at\s+(\d{1,3})\s*(?:m|min|mins|minutes)?\s*$", re.I)
 FINISHED = re.compile(r"^\s*(finished|done listening)\s*[.!]?\s*$", re.I)
+FB = re.compile(r"^\s*fb\s+@?([\w.\-]+)\s+(\S+)\s+(\S+)\s+(liked?|disliked?|likes|dislikes|\+|-)(?:\s+(.*))?$", re.I | re.S)
 HELP = re.compile(r"^\s*(help|\?|/help|/start)\s*$", re.I)
 
 
@@ -41,6 +45,8 @@ def now_iso():
 def classify(text):
     if GO.match(text):
         return "go"
+    if FB.match(text):
+        return "fb"
     if ADDR.match(text):
         return "route"
     if DONE.match(text):
@@ -193,6 +199,22 @@ class Poller:
         self.send("Sent to %s." % s["tab"])
         return "submitted:" + s["tab"]
 
+    def do_fb(self, upd_id, text):
+        label, variant, who, verdict, note = FB.match(text).groups()
+        cmd = list(self.cfg.get("fb_cmd") or ["tabmem", "fb"])
+        cmd += [label, variant, who, verdict, " ".join((note or "").split()), "--source", "telegram:%d" % upd_id]
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+            out = (r.stdout.strip() or r.stderr.strip()).splitlines()
+            line = out[-1] if out else ""
+        except Exception as e:
+            r, line = None, str(e)
+        if r is None or r.returncode != 0:
+            self.send("Not logged: %s" % (line[:200] or "fb command failed"))
+            return "fb-failed"
+        self.send("Logged. %s" % (line[:300] or "%s %s %s" % (label, variant, verdict)))
+        return "fb:%s:%s" % (label, variant)
+
     def do_done(self, upd_id, text):
         n = int(DONE.match(text).group(1))
         st = B.state()
@@ -225,7 +247,8 @@ class Poller:
         return "finished"
 
     def do_help(self, upd_id, text):
-        self.send("@tab text: draft into a tab. go: submit my last draft. done N: ask N handled. "
+        self.send("@tab text: draft into a tab. go: submit my last draft. fb tab variant who liked|disliked note: A/B feedback. "
+                  "done N: ask N handled. "
                   "at 34: listen minute. finished. Anything else goes to %s as a note." % self.cfg["coordinator_tab"])
         return "help"
 

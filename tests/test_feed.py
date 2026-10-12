@@ -158,6 +158,28 @@ class Poll(unittest.TestCase):
         self.assertEqual(P.classify("go to the gym later"), "note")
         self.assertEqual(P.classify("yes, ship the site first"), "note")
 
+    def test_fb_classify_and_log(self):
+        self.assertEqual(P.classify("fb rema-design 503-A Gu liked calmer hero"), "fb")
+        self.assertEqual(P.classify("FB rema-design B Diar disliked"), "fb")
+        self.assertEqual(P.classify("fb is short for feedback"), "note")
+        d = tempfile.mkdtemp()
+        out = os.path.join(d, "args.json")
+        script = os.path.join(d, "fakefb.py")
+        with open(script, "w") as f:
+            f.write("import json,sys\njson.dump(sys.argv[1:], open(%r, 'w'))\nprint('rema-design 503-A: 1 liked, 0 disliked this week (1/0 all time)')\n" % out)
+        self.p.cfg["fb_cmd"] = [sys.executable, script]
+        kind, res = self.p.handle(42, "fb rema-design 503-A Gu liked calmer hero, keep it")
+        self.assertEqual((kind, res), ("fb", "fb:rema-design:503-A"))
+        args = json.load(open(out))
+        self.assertEqual(args, ["rema-design", "503-A", "Gu", "liked", "calmer hero, keep it", "--source", "telegram:42"])
+        self.assertIn("1 liked", self.sent[-1])
+
+    def test_fb_failure_is_acked_not_raised(self):
+        self.p.cfg["fb_cmd"] = [sys.executable, "-c", "import sys; print('no tab memory for nope'); sys.exit(1)"]
+        kind, res = self.p.handle(43, "fb nope A Gu liked")
+        self.assertEqual(res, "fb-failed")
+        self.assertIn("Not logged: no tab memory for nope", self.sent[-1])
+
     def test_sender_guard(self):
         ok = {"message": {"chat": {"id": 5}, "from": {"id": 5}, "text": "hi"}}
         bad = {"message": {"chat": {"id": 6}, "from": {"id": 6}, "text": "go"}}
