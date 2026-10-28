@@ -4,7 +4,7 @@
 Wired to SessionStart (always pulls) and UserPromptSubmit (pulls at most every 90 seconds).
 Silent when nothing is new, and always exits 0 so it can never block a session.
 """
-import json, os, re, subprocess, sys, time
+import json, os, re, shutil, subprocess, sys, time
 
 BASE = os.path.expanduser(os.environ.get("THOUGHT_ROUTER_HOME", "~/.local/share/thought-router"))
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -56,6 +56,12 @@ def main():
     if not new:
         return
     new.sort(key=lambda i: i.get("created_at", ""))
+    mind = shutil.which("mind")  # mirror into the shared cross-device inbox when the mind CLI is installed
+    for it in (new if mind else []):
+        try:
+            subprocess.run([mind, "thought", json.dumps(it)], capture_output=True, timeout=10)
+        except Exception:
+            pass
     out = [GUIDE, ""]
     for it in new:
         out.append("[%s %s UTC] %s" % (it["id"][:8], it.get("created_at", "")[:19].replace("T", " "), CTRL.sub(" ", it.get("text", ""))))
