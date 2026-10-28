@@ -193,6 +193,45 @@ def mins(secs):
 
 
 # ---- compose -------------------------------------------------------------------------------
+def mind_line(hours=24):
+    """One line on what the other devices and agents fed into the shared memory (dshak1/mind) since yesterday."""
+    import os, subprocess, json as _json
+    repo = os.path.expanduser("~/mind")
+    if not os.path.isdir(os.path.join(repo, ".git")):
+        return ""
+    since = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    fb = {}
+    fdir = os.path.join(repo, "feedback")
+    for name in (os.listdir(fdir) if os.path.isdir(fdir) else []):
+        if not name.endswith(".jsonl"):
+            continue
+        for line in open(os.path.join(fdir, name), encoding="utf-8"):
+            try:
+                e = _json.loads(line)
+            except Exception:
+                continue
+            if e.get("ts", "") >= since and e.get("source") not in ("test", "install"):
+                fb[e.get("device", "?")] = fb.get(e.get("device", "?"), 0) + 1
+    mem = {}
+    try:
+        out = subprocess.run(["git", "-C", repo, "log", "--since=%dh" % hours, "--format=%x00%s", "--name-only", "--", "memory"],
+                             capture_output=True, text=True, timeout=20).stdout
+        dev = ""
+        for line in out.split("\n"):
+            if line.startswith("\x00"):
+                dev = line[1:].split(" ")[0]
+            elif line.strip() and dev:
+                mem.setdefault(dev, set()).add(line.strip())
+    except Exception:
+        pass
+    parts = []
+    if fb:
+        parts.append("%d feedback (%s)" % (sum(fb.values()), ", ".join("%s %d" % (d, n) for d, n in sorted(fb.items()))))
+    if mem:
+        parts.append("memory changes from " + ", ".join("%s (%d files)" % (d, len(f)) for d, f in sorted(mem.items())))
+    return ("Synced: " + "; ".join(parts) + ".") if parts else ""
+
+
 def summarize_work(work):
     if not work:
         return ""
@@ -326,6 +365,12 @@ def morning(cfg, test=False, send=True):
     wl = summarize_work(work_landed)
     landed_txt = landed_txt.rstrip(".")
     lines["landed"] = "Landed: " + "; ".join(x for x in (landed_txt, wl) if x) if (landed_txt or wl) else "Landed: nothing new on the boards overnight."
+    try:
+        ml = mind_line()
+        if ml:
+            lines["sync"] = ml   # what the Mac, the phone and the other agents fed into the shared memory
+    except Exception:
+        pass
     ask_lines = comp.get("asks") if isinstance(comp.get("asks"), list) and len(comp.get("asks")) == len(pers_asks) else None
     for i, (a, ok) in enumerate(pers_asks):
         txt = C.clean(ask_lines[i]) if ask_lines else ""
