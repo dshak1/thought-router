@@ -16,7 +16,7 @@ Every reply is logged to ~/.local/share/thought-router/telegram/replies.jsonl.
 """
 import os
 import re
-import subprocess
+import shutil, subprocess
 import time
 from datetime import datetime, timezone
 
@@ -163,6 +163,12 @@ class Poller:
         last = C.load_json(B.STATE_F, {}).get("last", {})
         q = last.get("question") or ""
         body = "Telegram note from Diar%s: %s" % ((' re the %s brief question "%s"' % (last.get("kind", ""), q)) if q else "", text)
+        if shutil.which("mind"):  # the same note reaches every device and agent through the shared feedback log
+            try:
+                subprocess.run(["mind", "fb", text, "--source", "telegram", "--no-mirror", "--no-sync"],
+                               capture_output=True, text=True, timeout=20)
+            except Exception:
+                pass
         return self._route(upd_id, self.cfg["coordinator_tab"], body, "Note")
 
     def do_go(self, upd_id, text):
