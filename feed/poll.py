@@ -36,6 +36,8 @@ AT = re.compile(r"^\s*at\s+(\d{1,3})\s*(?:m|min|mins|minutes)?\s*$", re.I)
 FINISHED = re.compile(r"^\s*(finished|done listening)\s*[.!]?\s*$", re.I)
 FB = re.compile(r"^\s*fb\s+@?([\w.\-]+)\s+(\S+)\s+(\S+)\s+(liked?|disliked?|likes|dislikes|\+|-)(?:\s+(.*))?$", re.I | re.S)
 HELP = re.compile(r"^\s*(help|\?|/help|/start)\s*$", re.I)
+QUERY = re.compile(r"^\s*(?:q|find|search)\s+(.+)$", re.I | re.S)      # q hero rotating: search the shared memory (mind)
+STATUS = re.compile(r"^\s*(?:status|mind)\s*[.!?]?\s*$", re.I)
 
 
 def now_iso():
@@ -57,6 +59,10 @@ def classify(text):
         return "finished"
     if HELP.match(text):
         return "help"
+    if QUERY.match(text):
+        return "q"
+    if STATUS.match(text):
+        return "status"
     return "note"
 
 
@@ -163,7 +169,7 @@ class Poller:
         last = C.load_json(B.STATE_F, {}).get("last", {})
         q = last.get("question") or ""
         body = "Telegram note from Diar%s: %s" % ((' re the %s brief question "%s"' % (last.get("kind", ""), q)) if q else "", text)
-        if shutil.which("mind"):  # the same note reaches every device and agent through the shared feedback log
+        if shutil.which("mind") and not text.rstrip().endswith("?"):  # a note reaches every device as feedback; a question is not feedback
             try:
                 subprocess.run(["mind", "fb", text, "--source", "telegram", "--no-mirror", "--no-sync"],
                                capture_output=True, text=True, timeout=20)
@@ -252,9 +258,30 @@ class Poller:
         self.send("Marked finished. Tomorrow gets a new listen.")
         return "finished"
 
+    def _mind(self, args, timeout=30):
+        if not shutil.which("mind"):
+            return "mind is not installed on this box."
+        try:
+            r = subprocess.run(["mind"] + args, capture_output=True, text=True, timeout=timeout)
+            return (r.stdout or r.stderr or "").strip() or "(no output)"
+        except Exception as e:
+            return "mind failed: %s" % str(e)[:160]
+
+    def do_q(self, upd_id, text):
+        """Search the shared memory from the phone. --no-ea drops anything that looks like EA material: it never goes to Telegram."""
+        words = QUERY.match(text).group(1).split()
+        out = self._mind(["search", "--no-ea", "--brief", "-n", "6"] + words)
+        for i in range(0, len(out), 3800):
+            self.send(out[i:i + 3800])
+        return "q"
+
+    def do_status(self, upd_id, text):
+        self.send(self._mind(["status"]))
+        return "status"
+
     def do_help(self, upd_id, text):
         self.send("@tab text: draft into a tab. go: submit my last draft. fb tab variant who liked|disliked note: A/B feedback. "
-                  "done N: ask N handled. "
+                  "done N: ask N handled. q words: search the shared memory. status: devices. "
                   "at 34: listen minute. finished. Anything else goes to %s as a note." % self.cfg["coordinator_tab"])
         return "help"
 
