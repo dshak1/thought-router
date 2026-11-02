@@ -182,6 +182,9 @@ def is_work(e, scan, cfg=None):
     text = " ".join((e.get("what", ""), e.get("where", "")))
     if STRONG_EXTRA.search(text):
         return True
+    rx = (cfg or {}).get("work_rx")  # private config: the boundary module's scan is empty now, so the names live there
+    if rx and (re.search(rx, text, re.I) or re.search(rx, lane, re.I)):
+        return True
     return bool(set(scan(text)) - WEAK)
 
 

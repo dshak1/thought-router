@@ -10,6 +10,8 @@
   done N          mark ask N of the last brief as handled (it stops appearing)
   at 34           I listened to minute 34 of today's listen (tomorrow continues from there)
   finished        today's listen is finished
+  chase [done ID | drop ID | snooze ID 3d | ea]
+                  what is waiting on me (mind chase); phone-safe text only
   anything else   a note to the coordinator tab, quoting the brief's question
 
 Every reply is logged to ~/.local/share/thought-router/telegram/replies.jsonl.
@@ -38,6 +40,7 @@ FB = re.compile(r"^\s*fb\s+@?([\w.\-]+)\s+(\S+)\s+(\S+)\s+(liked?|disliked?|like
 HELP = re.compile(r"^\s*(help|\?|/help|/start)\s*$", re.I)
 QUERY = re.compile(r"^\s*(?:q|find|search)\s+(.+)$", re.I | re.S)      # q hero rotating: search the shared memory (mind)
 STATUS = re.compile(r"^\s*(?:status|mind)\s*[.!?]?\s*$", re.I)
+CHASE = re.compile(r"^\s*chase(?:\s+(done|drop|snooze|ea)(?:\s+(\S+))?(?:\s+(\S+))?)?\s*[.!]?\s*$", re.I)
 
 
 def now_iso():
@@ -63,6 +66,8 @@ def classify(text):
         return "q"
     if STATUS.match(text):
         return "status"
+    if CHASE.match(text):
+        return "chase"
     return "note"
 
 
@@ -179,6 +184,12 @@ class Poller:
 
     def do_go(self, upd_id, text):
         want = (GO.match(text).group(1) or "").lower()
+        hook = self.cfg.get("inbox_go_cmd")          # private config: `go it-xxxxxx` starts an inbox-triage code task
+        if hook and re.fullmatch(r"it-[0-9a-f]{6}", want):
+            r = subprocess.run(list(hook) + [want], capture_output=True, text=True, timeout=60)
+            out = (r.stdout or r.stderr).strip().splitlines()
+            self.send(("Started: %s" if r.returncode == 0 else "Not started: %s") % (out[-1][:160] if out else "no output"))
+            return ("go-inbox:" if r.returncode == 0 else "go-inbox-refused:") + want
         cands = [s for s in self.st["staged"] if not s.get("submitted") and time.time() - s["at"] < GO_WINDOW_S
                  and (not want or want in s["tab"].lower())]
         if not cands:
@@ -279,9 +290,19 @@ class Poller:
         self.send(self._mind(["status"]))
         return "status"
 
+    def do_chase(self, upd_id, text):
+        verb, ident, days = CHASE.match(text).groups()
+        verb = (verb or "").lower()
+        if verb in ("done", "drop", "snooze") and not ident:
+            self.send("Usage: chase %s ID%s" % (verb, " 3d" if verb == "snooze" else ""))
+            return "chase-usage"
+        args = ["chase", verb, ident] + ([days or ""] if verb == "snooze" else []) if ident else ["chase", "telegram"] + (["ea"] if verb == "ea" else [])
+        self.send(self._mind(args + ["--telegram"]))
+        return "chase:%s" % (verb or "list")
+
     def do_help(self, upd_id, text):
         self.send("@tab text: draft into a tab. go: submit my last draft. fb tab variant who liked|disliked note: A/B feedback. "
-                  "done N: ask N handled. q words: search the shared memory. status: devices. "
+                  "done N: ask N handled. q words: search the shared memory. status: devices. chase: what is waiting on you. "
                   "at 34: listen minute. finished. Anything else goes to %s as a note." % self.cfg["coordinator_tab"])
         return "help"
 

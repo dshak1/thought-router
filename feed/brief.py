@@ -232,6 +232,18 @@ def mind_line(hours=24):
     return ("Synced: " + "; ".join(parts) + ".") if parts else ""
 
 
+def chase_text(mode):
+    """What `mind chase` says is waiting on Diar. The tool writes phone-safe text; the callers re-check it."""
+    import shutil, subprocess
+    if not shutil.which("mind"):
+        return ""
+    try:
+        r = subprocess.run(["mind", "chase", mode], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
 def summarize_work(work):
     if not work:
         return ""
@@ -381,6 +393,9 @@ def morning(cfg, test=False, send=True):
         lines["askw"] = "+%d work-side (BOARD on the PC)" % len(w_asks)
     if not pers_asks and not w_asks:
         lines["ask0"] = "Needs you: nothing open on the boards."
+    ch = chase_text("brief")
+    if ch:
+        lines["chase"] = ch
     if read:
         lines["read"] = "Read: %s %s" % (shorten((read_own and C.clean(comp.get("read_why"))) or read["title"], 80), read["url"])
     if listen:
@@ -474,6 +489,9 @@ def evening(cfg, test=False, send=True):
     q = C.clean(comp.get("question")) or "What should the agents stop doing tomorrow?"
     if C.is_work({"what": q}, scan, cfg):
         q = "What should the agents stop doing tomorrow?"
+    due = chase_text("due")
+    if due:
+        lines["chase"] = due
     lines["q"] = "Q: " + q
     lines["night"] = "Overnight: " + (plan or "nothing scheduled") + "; brief at 07:00"
     lines["foot"] = "Reply: answer, @tab text, go"

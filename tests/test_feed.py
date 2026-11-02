@@ -289,5 +289,44 @@ class Poll(unittest.TestCase):
         self.assertEqual([l["kind"] for l in log], ["dropped", "help"])
 
 
+class Chase(unittest.TestCase):
+    def setUp(self):
+        self.sent = []
+        self.p = P.Poller({"coordinator_tab": "x"}, send=self.sent.append)
+        self.calls = []
+
+    def run_chase(self, text):
+        def fake(args, timeout=30):
+            self.calls.append(args)
+            return "ok"
+        self.p._mind = fake
+        return self.p.do_chase(1, text)
+
+    def test_classify_is_narrow(self):
+        for t in ("chase", "chase done c-abc", "Chase snooze c-abc 3d", "chase ea", "chase drop abc"):
+            self.assertEqual(P.classify(t), "chase", t)
+        self.assertEqual(P.classify("chase the deal with Bob tomorrow"), "note")
+
+    def test_commands_stay_phone_safe(self):
+        self.run_chase("chase")
+        self.run_chase("chase ea")
+        self.run_chase("chase done c-abc")
+        self.run_chase("chase snooze c-abc 3d")
+        self.assertEqual(self.calls, [["chase", "telegram", "--telegram"], ["chase", "telegram", "ea", "--telegram"],
+                                      ["chase", "done", "c-abc", "--telegram"], ["chase", "snooze", "c-abc", "3d", "--telegram"]])
+
+    def test_done_without_id_asks(self):
+        self.assertEqual(self.run_chase("chase done"), "chase-usage")
+        self.assertEqual(self.calls, [])
+
+
+class WorkRx(unittest.TestCase):
+    def test_private_pattern_catches_what_the_empty_scan_misses(self):
+        e = {"lane": "rema-x", "what": "the SECRETCO build is stuck"}
+        none = lambda t: []  # noqa: E731
+        self.assertFalse(C.is_work(e, none, {"work_lanes": []}))
+        self.assertTrue(C.is_work(e, none, {"work_lanes": [], "work_rx": "SECRETCO"}))
+
+
 if __name__ == "__main__":
     unittest.main()
