@@ -357,11 +357,24 @@ class Poller:
                 self.send("Queued draft now staged in %s. Reply go to submit." % tab)
         self.save()
 
+    def headsup(self):
+        """30-minute call heads-up (feed/headsup.py), checked after every getUpdates round, real work once a minute."""
+        try:
+            from . import headsup as HU
+            out = HU.maybe_tick(self.cfg, send=self.send)
+            for kind, mode, _ in out:
+                print("headsup %s %s" % (kind, mode), flush=True)
+            return out
+        except Exception as e:  # never stops the poller
+            print("headsup error: " + str(e)[:200], flush=True)
+            return []
+
     def loop(self):
         backoff = 5
         while True:
             try:
                 self.once()
+                self.headsup()
                 backoff = 5
             except Exception as e:
                 msg = str(e)
