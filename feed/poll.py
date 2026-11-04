@@ -12,6 +12,9 @@
   finished        today's listen is finished
   chase [done ID | drop ID | snooze ID 3d | ea]
                   what is waiting on me (mind chase); phone-safe text only
+  ack ID / done ID
+                  an attention item (a-xxxxxx, mind attention): ack stops the pings, done closes it;
+                  bare `ack` lists the open ones
   anything else   a note to the coordinator tab, quoting the brief's question
 
 Every reply is logged to ~/.local/share/thought-router/telegram/replies.jsonl.
@@ -40,6 +43,7 @@ FB = re.compile(r"^\s*fb\s+@?([\w.\-]+)\s+(\S+)\s+(\S+)\s+(liked?|disliked?|like
 HELP = re.compile(r"^\s*(help|\?|/help|/start)\s*$", re.I)
 QUERY = re.compile(r"^\s*(?:q|find|search)\s+(.+)$", re.I | re.S)      # q hero rotating: search the shared memory (mind)
 STATUS = re.compile(r"^\s*(?:status|mind)\s*[.!?]?\s*$", re.I)
+ACK = re.compile(r"^\s*(?:(ack)|(ack|done)\s+(?:a-)?([0-9a-f]{6}))\s*[.!]?\s*$", re.I)   # attention items (mind attention)
 CHASE = re.compile(r"^\s*chase(?:\s+(done|drop|snooze|ea)(?:\s+(\S+))?(?:\s+(\S+))?)?\s*[.!]?\s*$", re.I)
 
 
@@ -56,6 +60,8 @@ def classify(text):
         return "route"
     if DONE.match(text):
         return "done"
+    if ACK.match(text):
+        return "ack"
     if AT.match(text):
         return "at"
     if FINISHED.match(text):
@@ -300,9 +306,20 @@ class Poller:
         self.send(self._mind(args + ["--telegram"]))
         return "chase:%s" % (verb or "list")
 
+    def do_ack(self, upd_id, text):
+        """Attention items: ack stops the escalation, done closes the item. The queue only holds content-minimal lines."""
+        bare, verb, ident = ACK.match(text).groups()
+        if bare:
+            self.send(self._mind(["attention", "list"])[:3800])
+            return "ack-list"
+        verb = verb.lower()
+        out = self._mind(["attention", "ack" if verb == "ack" else "resolve", "a-" + ident.lower(), "--via", "telegram"])
+        self.send(out[:500])
+        return "attention:%s" % verb
+
     def do_help(self, upd_id, text):
         self.send("@tab text: draft into a tab. go: submit my last draft. fb tab variant who liked|disliked note: A/B feedback. "
-                  "done N: ask N handled. q words: search the shared memory. status: devices. chase: what is waiting on you. "
+                  "done N: ask N handled. ack ID / done ID: an attention item. q words: search the shared memory. status: devices. chase: what is waiting on you. "
                   "at 34: listen minute. finished. Anything else goes to %s as a note." % self.cfg["coordinator_tab"])
         return "help"
 

@@ -320,6 +320,65 @@ class Chase(unittest.TestCase):
         self.assertEqual(self.calls, [])
 
 
+class AttentionAck(unittest.TestCase):
+    """Telegram ack/done for attention items (dshak1/mind#6): an acknowledged item stops chasing."""
+
+    def setUp(self):
+        self.sent = []
+        self.p = P.Poller({"coordinator_tab": "x"}, send=self.sent.append)
+        self.calls = []
+
+    def fake(self, out="ok"):
+        def run(args, timeout=30):
+            self.calls.append(args)
+            return out
+        self.p._mind = run
+
+    def test_classify(self):
+        for t in ("ack a-1b2c3d", "ACK A-1B2C3D.", "ack 1b2c3d", "done a-1b2c3d", "Done a-0f0f0f!", "ack"):
+            self.assertEqual(P.classify(t), "ack", t)
+        self.assertEqual(P.classify("done 2"), "done")            # ask 2 of the brief, unchanged
+        self.assertEqual(P.classify("done listening"), "finished")
+        self.assertEqual(P.classify("ack the deal tomorrow"), "note")
+        self.assertEqual(P.classify("done"), "note")
+        self.assertEqual(P.classify("done a-xyz123"), "note")     # not an attention id
+
+    def test_calls(self):
+        self.fake()
+        self.p.handle(1, "ack a-1b2c3d")
+        self.p.handle(2, "done 1B2C3D")
+        self.p.handle(3, "ack")
+        self.assertEqual(self.calls, [["attention", "ack", "a-1b2c3d", "--via", "telegram"],
+                                      ["attention", "resolve", "a-1b2c3d", "--via", "telegram"],
+                                      ["attention", "list"]])
+
+    def test_reply_is_short(self):
+        self.fake("a-1b2c3d acknowledged")
+        self.p.handle(1, "ack a-1b2c3d")
+        self.assertEqual(self.sent[-1], "a-1b2c3d acknowledged")
+
+    @unittest.skipUnless(os.path.exists(os.path.expanduser("~/mind/bin/attention.py")) and __import__("shutil").which("mind"), "mind not on this box")
+    def test_round_trip_stops_the_chase(self):
+        """Real mind, temp queue: urgent item pinged, ack over Telegram, the next tick past the wait does not ping again."""
+        import subprocess
+        from datetime import datetime, timedelta, timezone
+        qdir = tempfile.mkdtemp()
+        env = dict(os.environ, MIND_ATTENTION_DIR=qdir)
+        mind = lambda *a: subprocess.run(["mind", "attention", *a], capture_output=True, text=True, env=env, timeout=60).stdout  # noqa: E731
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        iid = mind("--now", now.isoformat(), "add", "a colleague needs a review vote by 2 PM", "--urgency", "urgent").split()[0]
+        self.assertIn("WOULD TELEGRAM", mind("--now", now.isoformat(), "tick"))
+        with mock.patch.dict(os.environ, {"MIND_ATTENTION_DIR": qdir}):
+            self.p.handle(1, "ack " + iid)
+        self.assertIn("acknowledged", self.sent[-1])
+        later = (now + timedelta(minutes=40)).isoformat()
+        self.assertEqual(mind("--now", later, "tick").strip(), "nothing to do")
+        with mock.patch.dict(os.environ, {"MIND_ATTENTION_DIR": qdir}):
+            self.p.handle(2, "done " + iid)
+        self.assertIn("resolved", self.sent[-1])
+        self.assertEqual(mind("list").strip(), "attention queue empty")
+
+
 class WorkRx(unittest.TestCase):
     def test_private_pattern_catches_what_the_empty_scan_misses(self):
         e = {"lane": "rema-x", "what": "the SECRETCO build is stuck"}
