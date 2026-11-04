@@ -74,8 +74,8 @@ class Boards(unittest.TestCase):
         self.assertFalse(C.is_work({"lane": "gu", "what": "form claims an EA deployment"}, scan))
         self.assertTrue(C.is_work({"lane": "gu", "what": "TICKETKEY item"}, scan))
         self.assertTrue(C.is_work({"lane": "hunt-x", "what": "clean text"}, scan))
-        self.assertTrue(C.is_work({"lane": "x", "what": "203527 is analysis only"}, scan))
-        self.assertTrue(C.is_work({"lane": "x", "what": "CL 9190941 shelved"}, scan))
+        self.assertTrue(C.is_work({"lane": "x", "what": "200001 is analysis only"}, scan))
+        self.assertTrue(C.is_work({"lane": "x", "what": "CL 9000001 shelved"}, scan))
         self.assertFalse(C.is_work({"lane": "site7", "what": "PR 482 merged, 11 of 18 fixed"}, scan))
 
     def test_shorten_word_boundary(self):
