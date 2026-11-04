@@ -33,7 +33,12 @@ class Headsup(unittest.TestCase):
                    "ea_detail": [{"key": "w1", "subject": "Quentin and Diar: SECRETCO shelf", "names": ["Quentin Example"]}],
                    "personal": [{"key": "p1", "start": iso(NOW + timedelta(minutes=40)), "title": "Coffee chat with Jane", "who": ["Jane Roe"],
                                  "about": "onboarding agents at her startup", "questions": ["How do new hires learn the codebase today?"],
-                                 "call": True, "why": "1:1", "link": "https://meet.example/abc"},
+                                 "call": True, "why": "1:1", "link": "https://meet.example/abc",
+                                "people": [{"name": "Jane Roe", "who": "Product designer at Lumen", "expertise": ["Design systems (https://l.example)"]}],
+                                "unknown": ["Sam Lee"],
+                                "script": ["Open: thanks for making time; Coffee chat with Jane.", "Ask: How do new hires learn the codebase today?",
+                                           "Close: ask for two minutes on rema's belt piece and agree one next step."],
+                                "piece": {"id": "belt", "label": "belt", "score": 9, "url": "https://lab.example/variants/lab#lab-belt"}},
                                 {"key": "p2", "start": iso(NOW + timedelta(minutes=29)), "title": "Jumah", "who": [], "call": False,
                                  "why": "no other people"},
                                 {"key": "p3", "start": iso(NOW + timedelta(minutes=50)), "title": "SECRETCO sync", "who": ["Sam"],
@@ -72,8 +77,11 @@ class Headsup(unittest.TestCase):
         out = self.tick(11, headsup_personal="send")             # 29 min before the coffee chat
         self.assertEqual([(k, m) for k, m, _ in out], [("personal", "send")])
         self.assertEqual(len(self.sent), 1)
-        for want in ("Call in 29 min", "Coffee chat with Jane", "Jane Roe", "onboarding agents", "1. How do new hires", "meet.example"):
+        for want in ("Call in 29 min", "Coffee chat with Jane", "Jane Roe", "onboarding agents", "1. How do new hires", "meet.example",
+                     "Who: Jane Roe, Product designer at Lumen (Design systems", "Who is Sam Lee? Nothing public found",
+                     "Script:\n1. Open:", "3. Close:", "Feedback on: rema belt (lab 9/10) https://lab.example/variants/lab#lab-belt"):
             self.assertIn(want, self.sent[0])
+        self.assertEqual(self.sent[0].count("Script:"), 1)
 
     def test_work_stays_dry_unless_switched(self):
         self.tick(0, headsup_personal="send")

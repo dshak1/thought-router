@@ -5,8 +5,9 @@ config) and never reads a calendar itself.
 Two kinds of call:
 - work calls: Telegram gets only the time and a pointer ("who, topic and questions are in the invite body on the PC").
   Names, subjects and questions never leave the PC.
-- personal calls: Telegram may carry the title, who, what it is about and the questions on record. A line that trips
-  the work check is sent like a work call instead.
+- personal calls: Telegram may carry the title, who each person is (from the question bank, `mind people`), a "who is
+  X?" when nothing public was found, a three-line script, the rema piece to get feedback on, and up to five questions
+  on record. A message that trips the work check is sent like a work call instead.
 
 Modes, private config: `headsup_personal` and `headsup_work`, each off | dry | send (default dry). In dry mode nothing
 is sent; the text it would send is appended to headsup-dry.jsonl in the feed home.
@@ -59,7 +60,8 @@ def calls(cache):
         if r.get("call") and parse(r.get("start")):
             out.append({"kind": "personal", "key": "p:" + r["key"], "start": parse(r["start"]), "title": r.get("title", ""),
                         "who": r.get("who") or [], "about": r.get("about", ""), "questions": r.get("questions") or [],
-                        "link": r.get("link", "")})
+                        "link": r.get("link", ""), "people": r.get("people") or [], "unknown": r.get("unknown") or [],
+                        "script": r.get("script") or [], "piece": r.get("piece")})
     return sorted(out, key=lambda c: c["start"])
 
 
@@ -78,6 +80,16 @@ def personal_text(c, now):
     lines = ["Call in %d min, %s: %s%s." % (mins(c, now), hhmm(c["start"]), c["title"] or "untitled", " with " + who if who else "")]
     if c.get("about"):
         lines.append("About: " + c["about"])
+    for p in c.get("people") or []:
+        lines.append("Who: %s, %s%s" % (p["name"], p.get("who") or "role unknown",
+                                        " (%s)" % p["expertise"][0] if p.get("expertise") else ""))
+    for n in c.get("unknown") or []:
+        lines.append("Who is %s? Nothing public found; reply with a line about them." % n)
+    if c.get("script"):
+        lines.append("Script:")
+        lines += ["%d. %s" % (i + 1, l) for i, l in enumerate(c["script"][:3])]
+    if c.get("piece"):
+        lines.append("Feedback on: rema %s (lab %s/10) %s" % (c["piece"]["label"], c["piece"].get("score", "?"), c["piece"]["url"]))
     if c.get("questions"):
         lines.append("Ask:")
         lines += ["%d. %s" % (i + 1, q) for i, q in enumerate(c["questions"][:5])]
