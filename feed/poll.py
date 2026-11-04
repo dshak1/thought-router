@@ -12,6 +12,8 @@
   finished        today's listen is finished
   chase [done ID | drop ID | snooze ID 3d | ea]
                   what is waiting on me (mind chase); phone-safe text only
+  send ID         a drafted reply (c-xxxxxx, mind chase): nothing is sent, the answer says where the
+                  draft lives (work drafts: open it on the PC). Sending stays manual.
   ack ID / done ID
                   an attention item (a-xxxxxx, mind attention): ack stops the pings, done closes it;
                   bare `ack` lists the open ones
@@ -44,6 +46,7 @@ HELP = re.compile(r"^\s*(help|\?|/help|/start)\s*$", re.I)
 QUERY = re.compile(r"^\s*(?:q|find|search)\s+(.+)$", re.I | re.S)      # q hero rotating: search the shared memory (mind)
 STATUS = re.compile(r"^\s*(?:status|mind)\s*[.!?]?\s*$", re.I)
 ACK = re.compile(r"^\s*(?:(ack)|(ack|done)\s+(?:a-)?([0-9a-f]{6}))\s*[.!]?\s*$", re.I)   # attention items (mind attention)
+SEND = re.compile(r"^\s*send\s+(c-[0-9a-f]{6})\s*[.!]?\s*$", re.I)   # never sends: says where the draft is
 CHASE = re.compile(r"^\s*chase(?:\s+(done|drop|snooze|ea)(?:\s+(\S+))?(?:\s+(\S+))?)?\s*[.!]?\s*$", re.I)
 
 
@@ -62,6 +65,8 @@ def classify(text):
         return "done"
     if ACK.match(text):
         return "ack"
+    if SEND.match(text):
+        return "send"
     if AT.match(text):
         return "at"
     if FINISHED.match(text):
@@ -306,6 +311,12 @@ class Poller:
         self.send(self._mind(args + ["--telegram"]))
         return "chase:%s" % (verb or "list")
 
+    def do_send(self, upd_id, text):
+        """Nothing leaves from here. The reply says where the draft is; Diar sends it himself."""
+        ident = SEND.match(text).group(1).lower()
+        self.send(self._mind(["chase", "where", ident, "--telegram"])[:500])
+        return "send:%s" % ident
+
     def do_ack(self, upd_id, text):
         """Attention items: ack stops the escalation, done closes the item. The queue only holds content-minimal lines."""
         bare, verb, ident = ACK.match(text).groups()
@@ -319,7 +330,7 @@ class Poller:
 
     def do_help(self, upd_id, text):
         self.send("@tab text: draft into a tab. go: submit my last draft. fb tab variant who liked|disliked note: A/B feedback. "
-                  "done N: ask N handled. ack ID / done ID: an attention item. q words: search the shared memory. status: devices. chase: what is waiting on you. "
+                  "done N: ask N handled. ack ID / done ID: an attention item. send ID: where that draft is (nothing is sent). q words: search the shared memory. status: devices. chase: what is waiting on you. "
                   "at 34: listen minute. finished. Anything else goes to %s as a note." % self.cfg["coordinator_tab"])
         return "help"
 

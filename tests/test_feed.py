@@ -379,6 +379,30 @@ class AttentionAck(unittest.TestCase):
         self.assertEqual(mind("list").strip(), "attention queue empty")
 
 
+class SendDraft(unittest.TestCase):
+    """`send <id>` never sends: the poller answers with where the draft lives. Sending stays manual."""
+
+    def setUp(self):
+        self.sent = []
+        self.p = P.Poller({"coordinator_tab": "x"}, send=self.sent.append)
+        self.calls = []
+
+    def test_classify_is_narrow(self):
+        for t in ("send c-1a2b3c", "Send C-1A2B3C.", "send c-0f0f0f!"):
+            self.assertEqual(P.classify(t), "send", t)
+        for t in ("send it", "send him the deck", "send", "send c-xyz", "send c-1a2b3c to Bob"):
+            self.assertEqual(P.classify(t), "note", t)
+
+    def test_calls_where_and_sends_nothing(self):
+        def run(args, timeout=30):
+            self.calls.append(args)
+            return "Not sent. Draft: /x/landlord.md. Sending stays manual."
+        self.p._mind = run
+        self.p.handle(1, "send c-1a2b3c")
+        self.assertEqual(self.calls, [["chase", "where", "c-1a2b3c", "--telegram"]])
+        self.assertTrue(self.sent[-1].startswith("Not sent."))
+
+
 class WorkRx(unittest.TestCase):
     def test_private_pattern_catches_what_the_empty_scan_misses(self):
         e = {"lane": "rema-x", "what": "the SECRETCO build is stuck"}
