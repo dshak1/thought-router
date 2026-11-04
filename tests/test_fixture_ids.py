@@ -2,6 +2,8 @@
 changelist number. A fixture id must look fake: a run of three zeros (100001, 9000001), one repeated digit (111111), or a
 straight run up or down (123456, 9876). Anything else that looks like a ticket key, a changelist or a bare ticket number
 fails here, with the file and line."""
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # noqa: E401,E702
+import _isolate  # noqa: E402,F401  first: fake home, stub tools, no network (tests/_isolate.py)
 import os
 import re
 import unittest

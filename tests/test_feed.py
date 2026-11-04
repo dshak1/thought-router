@@ -1,3 +1,5 @@
+import os, sys; sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # noqa: E401,E702
+import _isolate  # noqa: E402,F401  first: fake home, stub tools, no network (tests/_isolate.py)
 import json
 import os
 import sys
@@ -357,26 +359,30 @@ class AttentionAck(unittest.TestCase):
         self.p.handle(1, "ack a-1b2c3d")
         self.assertEqual(self.sent[-1], "a-1b2c3d acknowledged")
 
-    @unittest.skipUnless(os.path.exists(os.path.expanduser("~/mind/bin/attention.py")) and __import__("shutil").which("mind"), "mind not on this box")
+    @unittest.skipUnless(os.path.exists(os.path.join(_isolate.REAL_HOME, "mind", "bin", "attention.py")), "mind not on this box")
     def test_round_trip_stops_the_chase(self):
-        """Real mind, temp queue: urgent item pinged, ack over Telegram, the next tick past the wait does not ping again."""
+        """Real mind code, fake home, temp queue: urgent item pinged, ack over Telegram, the next tick past the wait does
+        not ping again. The poller is pointed at the real script by path; HOME stays the fake one."""
         import subprocess
         from datetime import datetime, timedelta, timezone
+        script = os.path.join(_isolate.REAL_HOME, "mind", "bin", "mind")
         qdir = tempfile.mkdtemp()
         env = dict(os.environ, MIND_ATTENTION_DIR=qdir)
-        mind = lambda *a: subprocess.run(["mind", "attention", *a], capture_output=True, text=True, env=env, timeout=60).stdout  # noqa: E731
+        def real_mind(args, timeout=60):
+            r = subprocess.run([sys.executable, script] + args, capture_output=True, text=True, env=env, timeout=timeout)
+            return (r.stdout or r.stderr).strip()
+        self.p._mind = real_mind
+        mind = lambda *a: real_mind(["attention"] + list(a))  # noqa: E731
         now = datetime.now(timezone.utc).replace(microsecond=0)
         iid = mind("--now", now.isoformat(), "add", "a colleague needs a review vote by 2 PM", "--urgency", "urgent").split()[0]
         self.assertIn("WOULD TELEGRAM", mind("--now", now.isoformat(), "tick"))
-        with mock.patch.dict(os.environ, {"MIND_ATTENTION_DIR": qdir}):
-            self.p.handle(1, "ack " + iid)
+        self.p.handle(1, "ack " + iid)
         self.assertIn("acknowledged", self.sent[-1])
         later = (now + timedelta(minutes=40)).isoformat()
-        self.assertEqual(mind("--now", later, "tick").strip(), "nothing to do")
-        with mock.patch.dict(os.environ, {"MIND_ATTENTION_DIR": qdir}):
-            self.p.handle(2, "done " + iid)
+        self.assertEqual(mind("--now", later, "tick"), "nothing to do")
+        self.p.handle(2, "done " + iid)
         self.assertIn("resolved", self.sent[-1])
-        self.assertEqual(mind("list").strip(), "attention queue empty")
+        self.assertEqual(mind("list"), "attention queue empty")
 
 
 class SendDraft(unittest.TestCase):
@@ -384,7 +390,7 @@ class SendDraft(unittest.TestCase):
 
     def setUp(self):
         self.sent = []
-        self.p = P.Poller({"coordinator_tab": "x"}, send=self.sent.append)
+        self.p = P.Poller({"coordinator_tab": "x"}, send=self.sent.append, route_cmd=["true"])
         self.calls = []
 
     def test_classify_is_narrow(self):
