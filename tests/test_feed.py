@@ -291,6 +291,138 @@ class Poll(unittest.TestCase):
         self.assertEqual([l["kind"] for l in log], ["dropped", "help"])
 
 
+class ReceiptFirst(unittest.TestCase):
+    """Every message from the saved chat is on disk before it is classified or handled, once per update id."""
+
+    def setUp(self):
+        for f in (P.RECEIPT_F, P.LOG_F, P.POLL_F):
+            if os.path.exists(f):
+                os.remove(f)
+        self.sent = []
+        self.p = P.Poller({"coordinator_tab": "x"}, send=self.sent.append, route_cmd=["true"])
+
+    def once(self, updates, poller=None):
+        with mock.patch.object(C, "chat_id", return_value="5"), mock.patch.object(C, "tg_api", return_value={"result": updates}):
+            (poller or self.p).once(timeout=0)
+
+    @staticmethod
+    def up(i, text=None, who=5, **extra):
+        m = dict({"message_id": i, "date": 1700000000 + i, "chat": {"id": who}, "from": {"id": who}}, **extra)
+        if text is not None:
+            m["text"] = text
+        return {"update_id": i, "message": m}
+
+    def receipts(self):
+        return [json.loads(l) for l in open(P.RECEIPT_F)] if os.path.exists(P.RECEIPT_F) else []
+
+    def test_receipt_is_written_before_the_offset_and_before_handling(self):
+        seen = []
+
+        def handle(upd_id, text):
+            seen.append(([r["text"] for r in self.receipts()], C.load_json(P.POLL_F, {}).get("offset")))
+            return "note", "ok"
+        self.p.handle = handle
+        self.once([self.up(200, "Find a venue for the spring dinner")])
+        self.assertEqual(seen, [(["Find a venue for the spring dinner"], 201)])
+        r = self.receipts()[0]
+        self.assertEqual((r["update_id"], r["message_id"], r["content"]), (200, 200, "text"))
+
+    def test_receipt_failure_keeps_the_offset_so_telegram_redelivers(self):
+        self.p.handle = mock.Mock()
+        with mock.patch.object(P.os, "fsync", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                self.once([self.up(210, "an idea about the garden")])
+        self.assertEqual(self.p.st["offset"], 0)
+        self.p.handle.assert_not_called()
+
+    def test_failing_handler_still_leaves_the_receipt_and_the_batch_goes_on(self):
+        calls = []
+
+        def handle(upd_id, text):
+            calls.append(upd_id)
+            if upd_id == 220:
+                raise RuntimeError("boom")
+            return "note", "ok"
+        self.p.handle = handle
+        self.once([self.up(220, "plant tomatoes in May"), self.up(221, "second thought")])
+        self.assertEqual(calls, [220, 221])
+        self.assertEqual([r["text"] for r in self.receipts()], ["plant tomatoes in May", "second thought"])
+        self.assertEqual(self.p.st["offset"], 222)
+        log = [json.loads(l) for l in open(P.LOG_F)]
+        self.assertEqual([(l["update_id"], l["kind"]) for l in log], [(220, "error")])
+        self.assertIn("on record", self.sent[-1])
+
+    def test_replayed_update_leaves_one_receipt_also_after_a_restart(self):
+        self.p.handle = lambda u, t: ("note", "ok")
+        self.once([self.up(230, "same message")])
+        self.once([self.up(230, "same message")])
+        fresh = P.Poller({"coordinator_tab": "x"}, send=self.sent.append, route_cmd=["true"])
+        fresh.handle = self.p.handle
+        self.once([self.up(230, "same message"), self.up(231, "next one")], poller=fresh)
+        self.assertEqual([r["update_id"] for r in self.receipts()], [230, 231])
+
+    def test_stranger_leaves_no_text_on_disk(self):
+        self.once([self.up(240, "not from the owner", who=9)])
+        self.assertEqual(self.receipts(), [])
+        self.assertNotIn("not from the owner", open(P.LOG_F).read())
+
+    def test_non_text_message_is_receipted_with_its_caption(self):
+        self.once([self.up(250, caption="whiteboard from the workshop", photo=[{"file_id": "x"}])])
+        r = self.receipts()[0]
+        self.assertEqual((r["content"], r["text"]), ("non-text", "whiteboard from the workshop"))
+        self.assertEqual(self.sent, ["Text only for now."])
+
+
+class SearchNeedsSlash(unittest.TestCase):
+    """A note that starts with q, find or search is a note. Only /q, /find, /search run a search."""
+
+    def setUp(self):
+        self.sent = []
+        self.p = P.Poller({"coordinator_tab": "x"}, send=self.sent.append, route_cmd=["true"])
+        self.calls = []
+        self.p._mind = lambda args, timeout=30: self.calls.append(args) or "hits"
+
+    def test_classify(self):
+        for t in ("Find a venue for the spring dinner", "find hero", "Search for a better name", "q hero rotating",
+                  "Q for the team: when do we start", "Q: ask about pricing", "find: a venue", "search: names",
+                  "question about the plan", "finding a venue is hard", "/quit", "/qa plan", "see /q for search"):
+            self.assertEqual(P.classify(t), "note", t)
+        for t in ("/q hero rotating", "/Q hero", "/find venue", "/search spring dinner", " /q  hero", "/q@some_bot hero", "/q"):
+            self.assertEqual(P.classify(t), "q", t)
+
+    def test_slash_search_runs_mind_search_without_ea(self):
+        self.assertEqual(self.p.do_q(1, "/q hero rotating"), "q")
+        self.assertEqual(self.calls, [["search", "--no-ea", "--brief", "-n", "6", "hero", "rotating"]])
+        self.assertEqual(self.sent, ["hits"])
+
+    def test_slash_without_words_answers_usage_and_searches_nothing(self):
+        self.assertEqual(self.p.do_q(1, "/q"), "q-usage")
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.sent, ["Usage: /q words"])
+
+    def test_search_looking_note_is_filed_and_routed_like_any_note(self):
+        calls = os.environ["ISOLATED_CALLS"]
+        before = open(calls).read() if os.path.exists(calls) else ""
+        with mock.patch.object(P.Poller, "_route", return_value="queued") as route:
+            kind, result = self.p.handle(300, "Find a venue for the spring dinner")
+        self.assertEqual((kind, result), ("note", "queued"))
+        self.assertEqual(self.calls, [])                               # no search ran
+        self.assertIn("Find a venue for the spring dinner", route.call_args[0][2])
+        filed = open(calls).read()[len(before):]
+        self.assertIn("mind", filed)
+        self.assertIn("Find a venue for the spring dinner", filed)     # mind fb got the whole note
+        self.assertEqual(self.sent, ["Kept as a note. To search, send /q words."])
+
+    def test_plain_note_gets_no_search_hint(self):
+        with mock.patch.object(P.Poller, "_route", return_value="queued"):
+            self.p.handle(301, "ship the site first")
+        self.assertEqual(self.sent, [])
+
+    def test_help_names_the_slash_form(self):
+        self.p.do_help(1, "help")
+        self.assertIn("/q words", self.sent[0])
+
+
 class Chase(unittest.TestCase):
     def setUp(self):
         self.sent = []

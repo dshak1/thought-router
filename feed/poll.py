@@ -17,10 +17,15 @@
   ack ID / done ID
                   an attention item (a-xxxxxx, mind attention): ack stops the pings, done closes it;
                   bare `ack` lists the open ones
+  /q words        search the shared memory (also /find, /search). Only the slash form searches: a message that
+                  starts with "q", "find" or "search" and a space or colon is a note like any other
   anything else   a note to the coordinator tab, quoting the brief's question
 
-Every reply is logged to ~/.local/share/thought-router/telegram/replies.jsonl.
+Receipt first: every message from the saved chat is appended to telegram/received.jsonl (raw text, fsynced, once per
+update id) before the offset moves and before it is classified, so a wrong classification, a failing handler or a crash
+cannot lose what was written. What was done with it is then logged to telegram/replies.jsonl.
 """
+import json
 import os
 import re
 import shutil, subprocess
@@ -34,6 +39,7 @@ POLL_F = os.path.join(C.TG_HOME, "poll.json")
 INBOX_F = os.path.join(C.TG_HOME, "inbox.jsonl")
 ROUTED_F = os.path.join(C.TG_HOME, "routed.json")
 LOG_F = os.path.join(C.TG_HOME, "replies.jsonl")
+RECEIPT_F = os.path.join(C.TG_HOME, "received.jsonl")   # every inbound message, written before anything else happens
 GO_WINDOW_S = 6 * 3600
 
 GO = re.compile(r"^\s*go(?:\s+@?([\w.\-]+))?\s*[.!]?\s*$", re.I)
@@ -43,7 +49,10 @@ AT = re.compile(r"^\s*at\s+(\d{1,3})\s*(?:m|min|mins|minutes)?\s*$", re.I)
 FINISHED = re.compile(r"^\s*(finished|done listening)\s*[.!]?\s*$", re.I)
 FB = re.compile(r"^\s*fb\s+@?([\w.\-]+)\s+(\S+)\s+(\S+)\s+(liked?|disliked?|likes|dislikes|\+|-)(?:\s+(.*))?$", re.I | re.S)
 HELP = re.compile(r"^\s*(help|\?|/help|/start)\s*$", re.I)
-QUERY = re.compile(r"^\s*(?:q|find|search)\s+(.+)$", re.I | re.S)      # q hero rotating: search the shared memory (mind)
+# /q hero rotating: search the shared memory (mind). Slash form only. The bare words used to match ("Find a venue
+# for the spring dinner" ran a search and the note was never filed), so they are notes now; `/q` alone answers with the usage.
+QUERY = re.compile(r"^\s*/(?:q|find|search)(?:@\w+)?(?:\s+(.*))?$", re.I | re.S)
+SEARCHISH = re.compile(r"^\s*(?:q|find|search)(?:\s*:\s*|\s+)\S", re.I)   # a note that the old grammar took for a search
 STATUS = re.compile(r"^\s*(?:status|mind)\s*[.!?]?\s*$", re.I)
 ACK = re.compile(r"^\s*(?:(ack)|(ack|done)\s+(?:a-)?([0-9a-f]{6}))\s*[.!]?\s*$", re.I)   # attention items (mind attention)
 SEND = re.compile(r"^\s*send\s+(c-[0-9a-f]{6})\s*[.!]?\s*$", re.I)   # never sends: says where the draft is
@@ -97,6 +106,7 @@ class Poller:
         self.route_cmd = route_cmd or ["thought-route", "--stage", "--status", "idle"]
         self.herdr = herdr or C.herdr_json
         self.st = C.load_json(POLL_F, {"offset": 0, "staged": [], "pending": []})
+        self._seen = None
 
     def send(self, text):
         """Ack to Diar. A Telegram failure must never skip the log line or undo an action."""
@@ -110,6 +120,33 @@ class Poller:
 
     def log(self, upd_id, kind, text, result):
         C.append_jsonl(LOG_F, {"ts": now_iso(), "update_id": upd_id, "kind": kind, "text": text[:2000], "result": result})
+
+    def receipt(self, upd_id, m):
+        """Durable receipt of one accepted message, before the offset moves and before classifying. Raw text (or the
+        caption of a photo, voice note or file), flushed to disk. Once per update id: a redelivery after a crash adds
+        nothing. Returns True when a line was written. A failure here raises, so the offset stays and Telegram redelivers."""
+        if self._seen is None:
+            self._seen = set()
+            try:
+                with open(RECEIPT_F, encoding="utf-8") as f:
+                    for line in f:
+                        try:
+                            self._seen.add(json.loads(line).get("update_id"))
+                        except ValueError:
+                            pass
+            except OSError:
+                pass
+        if upd_id in self._seen:
+            return False
+        row = {"ts": now_iso(), "update_id": upd_id, "message_id": m.get("message_id"), "sent": m.get("date"),
+               "content": "text" if "text" in m else "non-text", "text": m.get("text", m.get("caption", ""))}
+        os.makedirs(os.path.dirname(RECEIPT_F), exist_ok=True)
+        with open(RECEIPT_F, "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        self._seen.add(upd_id)
+        return True
 
     # ---- staging through thought-route ------------------------------------------------
     def enqueue(self, item_id, label, text):
@@ -185,6 +222,8 @@ class Poller:
         last = C.load_json(B.STATE_F, {}).get("last", {})
         q = last.get("question") or ""
         body = "Telegram note from Diar%s: %s" % ((' re the %s brief question "%s"' % (last.get("kind", ""), q)) if q else "", text)
+        if SEARCHISH.match(text):
+            self.send("Kept as a note. To search, send /q words.")
         if shutil.which("mind") and not text.rstrip().endswith("?"):  # a note reaches every device as feedback; a question is not feedback
             try:
                 subprocess.run(["mind", "fb", text, "--source", "telegram", "--no-mirror", "--no-sync"],
@@ -291,7 +330,10 @@ class Poller:
 
     def do_q(self, upd_id, text):
         """Search the shared memory from the phone. --no-ea drops anything that looks like EA material: it never goes to Telegram."""
-        words = QUERY.match(text).group(1).split()
+        words = (QUERY.match(text).group(1) or "").split()
+        if not words:
+            self.send("Usage: /q words")
+            return "q-usage"
         out = self._mind(["search", "--no-ea", "--brief", "-n", "6"] + words)
         for i in range(0, len(out), 3800):
             self.send(out[i:i + 3800])
@@ -330,7 +372,7 @@ class Poller:
 
     def do_help(self, upd_id, text):
         self.send("@tab text: draft into a tab. go: submit my last draft. fb tab variant who liked|disliked note: A/B feedback. "
-                  "done N: ask N handled. ack ID / done ID: an attention item. send ID: where that draft is (nothing is sent). q words: search the shared memory. status: devices. chase: what is waiting on you. "
+                  "done N: ask N handled. ack ID / done ID: an attention item. send ID: where that draft is (nothing is sent). /q words: search the shared memory. status: devices. chase: what is waiting on you. "
                   "at 34: listen minute. finished. Anything else goes to %s as a note." % self.cfg["coordinator_tab"])
         return "help"
 
@@ -339,10 +381,12 @@ class Poller:
         chat = C.chat_id()
         r = C.tg_api("getUpdates", {"offset": self.st["offset"], "timeout": timeout, "allowed_updates": ["message"]}, timeout=timeout + 20)
         for u in r.get("result", []):
-            # advance first: a crash mid-handle must never replay a "go"
+            m = accept(u, chat)
+            if m is not None:
+                self.receipt(u["update_id"], m)     # receipt first: nothing below can lose the message
+            # advance before handling: a crash mid-handle must never replay a "go"
             self.st["offset"] = u["update_id"] + 1
             self.save()
-            m = accept(u, chat)
             if m is None:
                 self.log(u["update_id"], "dropped", "", "not from the saved chat")
                 continue
@@ -350,7 +394,13 @@ class Poller:
                 self.send("Text only for now.")
                 self.log(u["update_id"], "non-text", "", "ignored")
                 continue
-            self.handle(u["update_id"], m["text"])
+            try:
+                self.handle(u["update_id"], m["text"])
+            except Exception as e:  # the receipt holds the text; say so, log it, go on with the rest of the batch
+                print("handle error: " + str(e)[:200], flush=True)
+                self.log(u["update_id"], "error", m["text"], "handler failed: %s" % str(e)[:200])
+                self.send("Kept your message, but handling it failed. It is on record.")
+                self.save()
         landed, _ = self.flush()
         for p, tab in landed:
             if tab:
