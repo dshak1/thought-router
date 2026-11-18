@@ -12,11 +12,18 @@ Two kinds of call:
 Modes, private config: `headsup_personal` and `headsup_work`, each off | dry | send (default dry). In dry mode nothing
 is sent; the text it would send is appended to headsup-dry.jsonl in the feed home.
 
-  python3 -m feed.headsup plan [--day today|tomorrow|YYYY-MM-DD]   what would go out, and when, from the cache
+An event with no guests is normally not a call. With `headsup_title_calls` true in the private config (default false),
+such an event still counts when its title says it is one: call, meet, chat, coffee, interview, sync, "w <name>" or
+"with <name>". A call he books himself has no guest list ("call w jose from rionium", 2026-11-17, got no heads-up).
+Only the "no other people" rows are promoted; all-day, cancelled, declined, free and hold or travel rows stay out.
+
+  python3 -m feed.headsup plan [--day today|tomorrow|YYYY-MM-DD] [--title-calls on|off]
+      what would go out, and when, from the cache; --title-calls tries the title rule either way, sending nothing
 """
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -29,6 +36,10 @@ STALE = timedelta(hours=26)
 STATE_F = os.path.join(C.FEED_HOME, "headsup.json")
 DRY_F = os.path.join(C.FEED_HOME, "headsup-dry.jsonl")
 _last = [0.0]
+NO_GUESTS = "no other people"   # the cache writer's reason for a timed, busy, not declined event with nobody else on it
+TITLE_CALL_RX = re.compile(r"\b(?:calls?|meet(?:ing|up)?|chat|coffee|interview|sync)\b"   # the title names the kind of event
+                           r"|\bw/\s*[^\W\d_]|\bw\s+[^\W\d_]"                          # "w/ jose", "w jose"
+                           r"|\bwith\s+[^\W\d_]", re.I)                                  # "with jose"
 
 
 def parse(s):
@@ -50,14 +61,30 @@ def load_cache(cfg):
     return C.load_json(path, {}) if path else {}
 
 
-def calls(cache):
-    """Every call in the cache as {kind, key, start, ...}. Non-calls (solo blocks, all-day, broadcasts) are dropped."""
+def title_says_call(title):
+    return bool(TITLE_CALL_RX.search(str(title or "")))
+
+
+def title_calls_on(cfg):
+    v = cfg.get("headsup_title_calls")
+    return v is True or str(v).lower() in ("1", "true", "on", "yes")
+
+
+def is_call(r, title, title_calls=False):
+    """The cache writer's verdict, plus, when the title rule is on, a guest-less event whose title says it is a call."""
+    return bool(r.get("call")) or (title_calls and r.get("why") == NO_GUESTS and title_says_call(title))
+
+
+def calls(cache, title_calls=False):
+    """Every call in the cache as {kind, key, start, ...}. Non-calls (solo blocks, all-day, broadcasts) are dropped.
+    A work row carries no subject; the title rule reads it from ea_detail, which never leaves this box."""
     out = []
+    subject = {d.get("key"): d.get("subject", "") for d in cache.get("ea_detail") or []}
     for r in cache.get("ea") or []:
-        if r.get("call") and parse(r.get("start")):
+        if is_call(r, subject.get(r.get("key")), title_calls) and parse(r.get("start")):
             out.append({"kind": "work", "key": "w:" + r["key"], "start": parse(r["start"]), "drafts": int(r.get("drafts") or 0)})
     for r in cache.get("personal") or []:
-        if r.get("call") and parse(r.get("start")):
+        if is_call(r, r.get("title"), title_calls) and parse(r.get("start")):
             out.append({"kind": "personal", "key": "p:" + r["key"], "start": parse(r["start"]), "title": r.get("title", ""),
                         "who": r.get("who") or [], "about": r.get("about", ""), "questions": r.get("questions") or [],
                         "link": r.get("link", ""), "people": r.get("people") or [], "unknown": r.get("unknown") or [],
@@ -124,7 +151,7 @@ def tick(cfg, now=None, send=None, scan=None):
         return []
     st = C.load_json(STATE_F, {"fired": {}})
     out = []
-    for c in due(calls(cache), now, st["fired"]):
+    for c in due(calls(cache, title_calls_on(cfg)), now, st["fired"]):
         mode = (cfg.get("headsup_work" if c["kind"] == "work" else "headsup_personal") or "dry").lower()
         if mode == "off":
             continue
@@ -151,8 +178,10 @@ def maybe_tick(cfg, send=None, every=60):
     return tick(cfg, send=send)
 
 
-def plan(cfg, day, scan=None):
-    """Dry run for one day: each call, when its heads-up would go, in which mode, and the exact text."""
+def plan(cfg, day, scan=None, title_calls=None):
+    """Dry run for one day: each call, when its heads-up would go, in which mode, and the exact text.
+    title_calls: None follows the config; True or False tries the title rule either way."""
+    title_calls = title_calls_on(cfg) if title_calls is None else title_calls
     cache = load_cache(cfg)
     if not cache:
         return ["no calendar cache at %s" % (cfg.get("headsup_cache") or "(headsup_cache not set)")]
@@ -160,17 +189,21 @@ def plan(cfg, day, scan=None):
         cache.get("read_at"), "ok" if cache.get("ea_ok") else "FAILED: %s" % cache.get("ea_error"),
         "ok" if cache.get("personal_ok") else "FAILED: %s" % cache.get("personal_error"))]
     n = 0
-    for c in calls(cache):
+    cs = calls(cache, title_calls)
+    kept = {c["key"] for c in cs}
+    for c in cs:
         if c["start"].astimezone().date() != day:
             continue
         n += 1
         mode = (cfg.get("headsup_work" if c["kind"] == "work" else "headsup_personal") or "dry").lower()
         lines.append("%s at %s (%s, %s):\n  %s" % (c["kind"], hhmm(c["start"] - LEAD), "call " + hhmm(c["start"]), mode,
                                                   text_for(c, cfg, c["start"] - LEAD, scan).replace("\n", "\n  ")))
-    skipped = [r for r in (cache.get("ea") or []) + (cache.get("personal") or []) if not r.get("call") and parse(r.get("start"))
+    rows = [("w:", r) for r in cache.get("ea") or []] + [("p:", r) for r in cache.get("personal") or []]
+    skipped = [r for pre, r in rows if pre + str(r.get("key")) not in kept and parse(r.get("start"))
                and parse(r.get("start")).astimezone().date() == day]
-    lines.append("%d heads-up for %s; %d events with no heads-up (%s)" % (
-        n, day.isoformat(), len(skipped), ", ".join(sorted({r.get("why", "") for r in skipped})) or "none"))
+    lines.append("%d heads-up for %s; %d events with no heads-up (%s); title rule %s" % (
+        n, day.isoformat(), len(skipped), ", ".join(sorted({r.get("why", "") for r in skipped})) or "none",
+        "on" if title_calls else "off"))
     return lines
 
 
@@ -178,9 +211,10 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="python3 -m feed.headsup")
     ap.add_argument("cmd", choices=["plan"])
     ap.add_argument("--day", default="today")
+    ap.add_argument("--title-calls", choices=["on", "off"], help="try the guest-less title rule either way (default: the config)")
     a = ap.parse_args(argv)
     d = date.today() if a.day == "today" else date.today() + timedelta(days=1) if a.day == "tomorrow" else date.fromisoformat(a.day)
-    print("\n".join(plan(C.config(), d)))
+    print("\n".join(plan(C.config(), d, title_calls=None if a.title_calls is None else a.title_calls == "on")))
     return 0
 
 

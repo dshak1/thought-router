@@ -1,0 +1,16 @@
+{
+ "note": "The cache row for a call Diar put on his own calendar on 2026-11-17: timed, busy, no guests. The cache writer marked it not a call and no heads-up went out. Ids and links are left out.",
+ "row": {
+  "key": "0000000000000001",
+  "start": "2026-11-17T19:00:00-07:00",
+  "end": "2026-11-17T20:00:00-07:00",
+  "title": "call w jose from rionium",
+  "who": [],
+  "emails": [],
+  "about": "",
+  "questions": [],
+  "call": false,
+  "why": "no other people",
+  "link": ""
+ }
+}
